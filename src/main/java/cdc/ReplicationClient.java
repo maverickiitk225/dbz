@@ -66,8 +66,11 @@ public class ReplicationClient {
 
                 PgOutputDecoder decoder = new PgOutputDecoder();
                 ChangeEventMapper mapper = new ChangeEventMapper(decoder);
+                TransactionProcessor processor = new TransactionProcessor(
+                        mapper,
+                        ReplicationClient::printTransaction
+                );
                 boolean printRaw = args.length > 0 && "--raw".equals(args[0]);
-                int currentTransactionId = -1;
 
                 System.out.printf("Connected to slot '%s' (publication '%s'). Waiting for WAL messages...%n",
                         SLOT_NAME, PUBLICATION_NAME);
@@ -94,18 +97,10 @@ public class ReplicationClient {
                         System.out.printf("[LSN %s] %s%n", lsn.asString(), decoded);
                     }
 
-                    if (decoded instanceof PgOutputMessage.Begin begin) {
-                        currentTransactionId = begin.transactionId();
-                    } else if (decoded instanceof PgOutputMessage.Commit) {
-                        currentTransactionId = -1;
-                    } else {
-                        mapper.map(decoded, currentTransactionId)
-                                .ifPresent(event -> System.out.println(event.toJson()));
-                    }
+                    processor.process(decoded);
 
                     // Intentionally NOT calling stream.setFlushedLSN(lsn) yet.
-                    // Until we add offset tracking in Phase 5, leaving confirmed_flush_lsn unadvanced
-                    // means restarting this client replays the same messages — handy for testing.
+                    // Next step: add OffsetStore + LSN acknowledgement after consumer delivery.
                 }
             }
         } catch (InterruptedException e) {
@@ -113,6 +108,20 @@ public class ReplicationClient {
         } finally {
             stopped.countDown();
             System.out.println("Replication client stopped.");
+        }
+    }
+
+    private static void printTransaction(CommittedTransaction tx) {
+        if (tx.events().isEmpty()) {
+            return;
+        }
+        System.out.printf("=== Transaction %d committed (%d event%s, endLsn=%s) ===%n",
+                tx.transactionId(),
+                tx.events().size(),
+                tx.events().size() == 1 ? "" : "s",
+                Lsn.format(tx.endLsn()));
+        for (ChangeEvent event : tx.events()) {
+            System.out.println(event.toJson());
         }
     }
 
