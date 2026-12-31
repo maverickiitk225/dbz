@@ -11,4 +11,8 @@ echo "Building CDC engine..."
 mvn -q -DskipTests package
 
 echo "Starting CDC engine (Ctrl+C to stop)..."
-mvn -q exec:java -Dexec.args="--mode full"
+if [ $# -gt 0 ]; then
+  mvn -q exec:java -Dexec.args="$*"
+else
+  mvn -q exec:java
+fi
