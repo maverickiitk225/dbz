@@ -5,19 +5,24 @@ import org.postgresql.PGProperty;
 import org.postgresql.replication.LogSequenceNumber;
 import org.postgresql.replication.PGReplicationStream;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.util.OptionalLong;
 import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Phase 2: Minimal PostgreSQL logical replication client.
- *
- * <p>Opens a {@code replication=database} connection, attaches to an existing
- * {@code pgoutput} slot, and dumps the raw message bytes before any decoding.
+ * End-to-end PostgreSQL logical replication CDC client:
+ * streams {@code pgoutput} messages, decodes them, groups by transaction,
+ * delivers committed transactions to the consumer, persists the offset locally,
+ * and acknowledges {@code endLsn} back to PostgreSQL.
  */
 public class ReplicationClient {
 
@@ -26,6 +31,7 @@ public class ReplicationClient {
     private static final String PASSWORD = "cdc";
     private static final String SLOT_NAME = "cdc_slot";
     private static final String PUBLICATION_NAME = "cdc_pub";
+    private static final Path OFFSET_PATH = Path.of("data", SLOT_NAME + ".lsn");
 
     public static void main(String[] args) throws Exception {
         AtomicBoolean running = new AtomicBoolean(true);
@@ -51,24 +57,34 @@ public class ReplicationClient {
         // Replication commands only work over the simple query protocol.
         PGProperty.PREFER_QUERY_MODE.set(props, "simple");
 
+        OffsetStore offsetStore = new OffsetStore(OFFSET_PATH);
+        OptionalLong savedLsn = offsetStore.load();
+
         try (Connection conn = DriverManager.getConnection(URL, props)) {
             PGConnection pgConn = conn.unwrap(PGConnection.class);
 
-            // Switches the connection into CopyBoth streaming mode on cdc_slot.
-            try (PGReplicationStream stream = pgConn.getReplicationAPI()
+            var streamBuilder = pgConn.getReplicationAPI()
                     .replicationStream()
                     .logical()
                     .withSlotName(SLOT_NAME)
                     .withSlotOption("proto_version", "1")
                     .withSlotOption("publication_names", PUBLICATION_NAME)
-                    .withStatusInterval(10, TimeUnit.SECONDS)
-                    .start()) {
+                    .withStatusInterval(10, TimeUnit.SECONDS);
+
+            if (savedLsn.isPresent()) {
+                LogSequenceNumber startPos = LogSequenceNumber.valueOf(savedLsn.getAsLong());
+                streamBuilder.withStartPosition(startPos);
+                System.out.printf("Resuming from saved LSN %s (%s)%n", startPos.asString(), offsetStore.path());
+            }
+
+            // Switches the connection into CopyBoth streaming mode on cdc_slot.
+            try (PGReplicationStream stream = streamBuilder.start()) {
 
                 PgOutputDecoder decoder = new PgOutputDecoder();
                 ChangeEventMapper mapper = new ChangeEventMapper(decoder);
                 TransactionProcessor processor = new TransactionProcessor(
                         mapper,
-                        ReplicationClient::printTransaction
+                        tx -> handleCommittedTransaction(tx, offsetStore, stream)
                 );
                 boolean printRaw = args.length > 0 && "--raw".equals(args[0]);
 
@@ -98,9 +114,6 @@ public class ReplicationClient {
                     }
 
                     processor.process(decoded);
-
-                    // Intentionally NOT calling stream.setFlushedLSN(lsn) yet.
-                    // Next step: add OffsetStore + LSN acknowledgement after consumer delivery.
                 }
             }
         } catch (InterruptedException e) {
@@ -108,6 +121,35 @@ public class ReplicationClient {
         } finally {
             stopped.countDown();
             System.out.println("Replication client stopped.");
+        }
+    }
+
+    /**
+     * At-least-once delivery sequence:
+     * 1. Deliver committed transaction to the consumer.
+     * 2. Persist endLsn locally to OffsetStore.
+     * 3. Acknowledge endLsn back to PostgreSQL so confirmed_flush_lsn advances.
+     */
+    private static void handleCommittedTransaction(
+            CommittedTransaction tx,
+            OffsetStore offsetStore,
+            PGReplicationStream stream
+    ) {
+        printTransaction(tx);
+
+        try {
+            offsetStore.save(tx.endLsn());
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to save offset " + Lsn.format(tx.endLsn()), e);
+        }
+
+        LogSequenceNumber ackLsn = LogSequenceNumber.valueOf(tx.endLsn());
+        stream.setAppliedLSN(ackLsn);
+        stream.setFlushedLSN(ackLsn);
+        try {
+            stream.forceUpdateStatus();
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to acknowledge LSN " + ackLsn.asString(), e);
         }
     }
 
