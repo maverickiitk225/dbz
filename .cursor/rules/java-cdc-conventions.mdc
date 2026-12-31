@@ -1,0 +1,42 @@
+---
+description: Java 21 and PostgreSQL pgoutput CDC coding conventions
+globs: src/**/*.java
+alwaysApply: false
+---
+
+# Java & CDC Engine Conventions
+
+## Stack & Hard Constraints
+
+- **Allowed**: Java 21, Maven, PostgreSQL JDBC driver (`org.postgresql:postgresql`), JUnit 5.
+- **Forbidden**: Do not add Debezium, Kafka, Kafka Connect, Jackson/Gson, or any external CDC framework.
+- **Decoder**: Implement `pgoutput` binary decoding ourselves using `java.nio.ByteBuffer` (big-endian, protocol version 1, non-streaming).
+- **Values**: Support text-format column values only; do not build PostgreSQL's full type system.
+
+## Reuse Existing Models in `cdc`
+
+Build on the existing records/sealed interfaces in `src/main/java/cdc/`:
+- `Lsn` — 64-bit WAL offset formatting/parsing (`high32/low32`)
+- `ColumnValue` — distinguish `TEXT`, `NULL`, `UNCHANGED_TOAST`, and `UNAVAILABLE`
+- `RelationMetadata` — cached `relationId -> table/columns` metadata from `R` messages
+- `PgOutputMessage` — sealed hierarchy (`Begin`, `Commit`, `Relation`, `Insert`, `Update`, `Delete`, `Skipped`)
+- `ChangeEvent` & `CommittedTransaction` — structured row changes and transaction batches
+
+## Distinguish Missing vs. NULL Column Values
+
+```java
+// ❌ BAD: collapses SQL NULL, unchanged TOAST, and omitted replica-identity columns
+String value = decodeNullableString(buf);
+
+// ✅ GOOD: preserve semantic difference with ColumnValue
+ColumnValue value = switch (kind) {
+    case 'n' -> ColumnValue.nullValue();
+    case 'u' -> ColumnValue.unchangedToast();
+    case 't' -> ColumnValue.text(readText(buf));
+    default  -> throw new IllegalArgumentException("Unknown tuple column kind: " + kind);
+};
+```
+
+## Testing
+
+- Write focused JUnit 5 unit tests in `src/test/java/cdc/` for binary decoding (constructing `ByteBuffer` fixtures) and transaction buffering before relying on live Docker tests.

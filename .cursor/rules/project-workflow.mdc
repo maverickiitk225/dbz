@@ -1,0 +1,33 @@
+---
+description: Step-by-step educational workflow for building the PostgreSQL CDC engine
+alwaysApply: true
+---
+
+# Educational Step-by-Step Workflow
+
+This project is an educational PostgreSQL CDC engine built incrementally from scratch to understand how Debezium works internally.
+
+## How to Work With the User
+
+1. **One phase at a time**: Never implement multiple phases in one shot. Work on the current phase or sub-step, verify it, and wait for the user before advancing.
+2. **Explain before coding**: Before writing code for a phase, explain the underlying PostgreSQL / replication mechanism (e.g., WAL, replication slots, wire binary layout, `REPLICA IDENTITY`).
+3. **Keep it simple**: Prioritize readability, correctness, and minimal code over production hardening or extra layers of abstraction.
+4. **Verify incrementally**: After each step, show how to test or observe it locally (JUnit test or live Docker PostgreSQL demo).
+
+## Phased Roadmap
+
+- **Phase 1**: PostgreSQL logical replication setup (`wal_level=logical`, publication, `pgoutput` slot)
+- **Phase 2**: Logical replication client using PostgreSQL JDBC replication API (raw bytes + graceful shutdown)
+- **Phase 3**: Binary `pgoutput` decoder with `ByteBuffer` (`B`, `C`, `R`, `I`, `U`, `D`)
+- **Phase 4**: Structured `ChangeEvent` model (`INSERT`, `UPDATE`, `DELETE`, `REPLICA IDENTITY`)
+- **Phase 5**: Transaction processor (buffer `BEGIN`..`COMMIT`, preserve WAL order, non-streaming)
+- **Phase 6**: Offset store and LSN acknowledgement (safe restart / WAL retention)
+
+## Example Response Structure
+
+```text
+1. Concept explanation (why PostgreSQL behaves this way / binary layout)
+2. Small, focused implementation for the current step only
+3. How to run & verify (unit test or Docker + psql demo)
+4. Prompt to confirm understanding before moving to the next step
+```
