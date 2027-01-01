@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Phase 3: Binary decoder for PostgreSQL's {@code pgoutput} protocol (version 1, non-streaming).
+ * Binary decoder for PostgreSQL's {@code pgoutput} protocol (version 1, non-streaming).
  *
  * <p>Decodes {@code B} (Begin), {@code C} (Commit), {@code R} (Relation),
  * {@code I} (Insert), {@code U} (Update), and {@code D} (Delete) messages, and caches
@@ -25,7 +25,6 @@ public class PgOutputDecoder {
             throw new IllegalArgumentException("Empty pgoutput message");
         }
 
-        // PostgreSQL wire protocol is big-endian (network byte order).
         ByteBuffer buf = buffer.slice().order(ByteOrder.BIG_ENDIAN);
         char type = (char) buf.get();
 

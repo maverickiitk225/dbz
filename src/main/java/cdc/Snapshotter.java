@@ -90,13 +90,11 @@ public class Snapshotter {
         Objects.requireNonNull(replConn, "replConn must not be null");
         Objects.requireNonNull(eventConsumer, "eventConsumer must not be null");
 
-        // 1. Create the logical slot; PostgreSQL exports a snapshot frozen at consistentPoint.
         ReplicationSlotInfo slotInfo = createFreshLogicalSlot(replConn);
         LogSequenceNumber consistentPoint = slotInfo.getConsistentPoint();
         String snapshotName = slotInfo.getSnapshotName();
         validateSnapshotName(snapshotName);
 
-        // 2. While replConn stays idle, open a regular SQL connection and bind it to snapshotName.
         int count = 0;
         try (Connection sqlConn = DriverManager.getConnection(jdbcUrl, user, password)) {
             sqlConn.setAutoCommit(false);
@@ -156,7 +154,12 @@ public class Snapshotter {
             ps.setString(1, publicationName);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    tables.add(new TableId(rs.getString("schemaname"), rs.getString("tablename")));
+                    String schema = rs.getString("schemaname");
+                    String table = rs.getString("tablename");
+                    if (HeartbeatWriter.isHeartbeatTable(table)) {
+                        continue;
+                    }
+                    tables.add(new TableId(schema, table));
                 }
             }
         }

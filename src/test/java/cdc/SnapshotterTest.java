@@ -95,7 +95,6 @@ class SnapshotterTest {
                         () -> runConcurrentWrites(table)
                 );
 
-                // 1. Snapshot saw ONLY the frozen pre-snapshot state (Alice + Bob, with Alice unchanged).
                 assertEquals(2, result.eventCount());
                 assertEquals(2, snapshotEvents.size());
                 assertTrue(snapshotEvents.stream().allMatch(e -> e.operation() == ChangeEvent.Operation.READ));
@@ -113,8 +112,6 @@ class SnapshotterTest {
                 assertEquals("Bob", bob.after().get("name"));
                 assertEquals("existing", bob.after().get("note"));
 
-                // 2. Seamless WAL handoff starting at consistentPoint receives BOTH concurrent writes
-                //    (and does NOT replay the pre-snapshot inserts of Alice & Bob).
                 try (PGReplicationStream stream = pgConn.getReplicationAPI()
                         .replicationStream()
                         .logical()
@@ -150,13 +147,11 @@ class SnapshotterTest {
 
             assertEquals(2, walTransactions.size(), "Expected exactly the 2 concurrent WAL transactions");
 
-            // First concurrent write: INSERT (3, 'Charlie', 'during-snapshot')
             ChangeEvent insertCharlie = walTransactions.get(0).events().get(0);
             assertEquals(ChangeEvent.Operation.INSERT, insertCharlie.operation());
             assertEquals("3", insertCharlie.after().get("id"));
             assertEquals("Charlie", insertCharlie.after().get("name"));
 
-            // Second concurrent write: UPDATE id=1 Alice -> Alicia
             ChangeEvent updateAlice = walTransactions.get(1).events().get(0);
             assertEquals(ChangeEvent.Operation.UPDATE, updateAlice.operation());
             assertEquals("Alice", updateAlice.before().get("name"));
@@ -165,7 +160,6 @@ class SnapshotterTest {
             try (Connection cleanup = DriverManager.getConnection(URL, USER, PASSWORD)) {
                 dropTestObjects(cleanup, table, pub, slot);
             } catch (SQLException ignored) {
-                // Best-effort cleanup
             }
         }
     }

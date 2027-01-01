@@ -68,19 +68,16 @@ class PgOutputDecoderTest {
             out.writeByte('f'); // REPLICA IDENTITY FULL
             out.writeShort(3);
 
-            // id (key)
             out.writeByte(1);
             writeCString(out, "id");
             out.writeInt(23); // int4
             out.writeInt(-1);
 
-            // name
             out.writeByte(0);
             writeCString(out, "name");
             out.writeInt(25); // text
             out.writeInt(-1);
 
-            // email
             out.writeByte(0);
             writeCString(out, "email");
             out.writeInt(25); // text
@@ -101,7 +98,6 @@ class PgOutputDecoderTest {
         assertFalse(meta.columns().get(1).key());
         assertEquals("name", meta.columns().get(1).name());
 
-        // Cached in decoder by relationId
         assertEquals(meta, decoder.getRelation(16385));
     }
 
@@ -115,8 +111,8 @@ class PgOutputDecoderTest {
             out.writeByte('N');
             out.writeShort(3);
             writeTextColumn(out, "1");
-            out.writeByte('n'); // SQL NULL
-            out.writeByte('u'); // unchanged TOAST
+            out.writeByte('n');
+            out.writeByte('u');
         });
 
         PgOutputMessage.Insert insert = assertInstanceOf(PgOutputMessage.Insert.class, decoder.decode(buf));

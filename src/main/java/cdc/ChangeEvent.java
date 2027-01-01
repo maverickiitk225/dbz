@@ -3,9 +3,6 @@ package cdc;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/**
- * Structured row-level change derived from decoded pgoutput DML.
- */
 public record ChangeEvent(
         Operation operation,
         String schema,

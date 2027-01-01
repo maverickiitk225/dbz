@@ -26,11 +26,6 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/**
- * End-to-end integration test against the local PostgreSQL 16 Docker container:
- * verifies INSERT, multi-statement UPDATE, DELETE, OffsetStore persistence,
- * server-side confirmed_flush_lsn advancement, and clean restart without replay.
- */
 class EndToEndCdcTest {
 
     private static final String URL = "jdbc:postgresql://localhost:5432/cdc";
@@ -59,10 +54,6 @@ class EndToEndCdcTest {
                 stmt.execute("SELECT pg_create_logical_replication_slot('" + slot + "', 'pgoutput')");
             }
 
-            // Write 3 transactions:
-            // Tx 1: single INSERT
-            // Tx 2: multi-statement BEGIN; UPDATE name; UPDATE email; COMMIT;
-            // Tx 3: single DELETE
             try (Statement stmt = sqlConn.createStatement()) {
                 stmt.execute("INSERT INTO " + table + " (name, email) VALUES ('Alice', 'alice@example.com')");
             }
@@ -80,18 +71,15 @@ class EndToEndCdcTest {
                 stmt.execute("DELETE FROM " + table + " WHERE name = 'Alicia'");
             }
 
-            // Session 1: consume all 3 transactions, persist offset, and acknowledge LSN to PostgreSQL.
             List<CommittedTransaction> firstSession = consumeTransactions(slot, pub, offsetStore, 3);
             assertEquals(3, firstSession.size());
 
-            // Verify Tx 1 (INSERT)
             CommittedTransaction tx1 = firstSession.get(0);
             assertEquals(1, tx1.events().size());
             assertEquals(ChangeEvent.Operation.INSERT, tx1.events().get(0).operation());
             assertNull(tx1.events().get(0).before());
             assertEquals("Alice", tx1.events().get(0).after().get("name"));
 
-            // Verify Tx 2 (multi-statement UPDATE, buffered and delivered in WAL order)
             CommittedTransaction tx2 = firstSession.get(1);
             assertEquals(2, tx2.events().size());
             assertEquals(tx2.transactionId(), tx2.events().get(0).transactionId());
@@ -101,7 +89,6 @@ class EndToEndCdcTest {
             assertEquals("alice@example.com", tx2.events().get(1).before().get("email"));
             assertEquals("alicia@example.com", tx2.events().get(1).after().get("email"));
 
-            // Verify Tx 3 (DELETE with REPLICA IDENTITY FULL)
             CommittedTransaction tx3 = firstSession.get(2);
             assertEquals(1, tx3.events().size());
             assertEquals(ChangeEvent.Operation.DELETE, tx3.events().get(0).operation());
@@ -109,7 +96,6 @@ class EndToEndCdcTest {
             assertEquals("alicia@example.com", tx3.events().get(0).before().get("email"));
             assertNull(tx3.events().get(0).after());
 
-            // Verify OffsetStore persisted Tx 3's endLsn and PostgreSQL advanced confirmed_flush_lsn.
             OptionalLong savedLsn = offsetStore.load();
             assertEquals(OptionalLong.of(tx3.endLsn()), savedLsn);
 
@@ -118,12 +104,10 @@ class EndToEndCdcTest {
                     "Expected confirmed_flush_lsn (" + Lsn.format(confirmedFlushLsn)
                             + ") >= tx3 endLsn (" + Lsn.format(tx3.endLsn()) + ")");
 
-            // Write 1 more transaction AFTER session 1 closed.
             try (Statement stmt = sqlConn.createStatement()) {
                 stmt.execute("INSERT INTO " + table + " (name, email) VALUES ('Bob', NULL)");
             }
 
-            // Session 2 (simulated restart): resume from OffsetStore and verify ONLY Bob arrives (no replay).
             List<CommittedTransaction> secondSession = consumeTransactions(slot, pub, offsetStore, 1);
             assertEquals(1, secondSession.size());
 
@@ -137,7 +121,6 @@ class EndToEndCdcTest {
             try (Connection cleanup = DriverManager.getConnection(URL, USER, PASSWORD)) {
                 dropTestObjects(cleanup, table, pub, slot);
             } catch (SQLException ignored) {
-                // Best-effort cleanup
             }
         }
     }

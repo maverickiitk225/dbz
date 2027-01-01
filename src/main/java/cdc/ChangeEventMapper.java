@@ -7,7 +7,7 @@ import java.util.Optional;
 import java.util.function.IntFunction;
 
 /**
- * Phase 4: Converts decoded {@code pgoutput} DML messages ({@code Insert},
+ * Converts decoded {@code pgoutput} DML messages ({@code Insert},
  * {@code Update}, {@code Delete}) plus cached {@link RelationMetadata} into
  * structured {@link ChangeEvent} records.
  *
@@ -34,11 +34,6 @@ public class ChangeEventMapper {
         this.relationLookup = relationLookup;
     }
 
-    /**
-     * Maps a DML {@link PgOutputMessage} into a {@link ChangeEvent}.
-     * Non-DML messages ({@code Begin}, {@code Commit}, {@code Relation},
-     * {@code Skipped}) return {@link Optional#empty()}.
-     */
     public Optional<ChangeEvent> map(PgOutputMessage message, int transactionId) {
         return switch (message) {
             case PgOutputMessage.Insert insert -> Optional.of(mapInsert(insert, transactionId));

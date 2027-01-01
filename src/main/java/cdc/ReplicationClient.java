@@ -12,6 +12,8 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.util.List;
 import java.util.OptionalLong;
 import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
@@ -37,7 +39,6 @@ public class ReplicationClient {
         AtomicBoolean running = new AtomicBoolean(true);
         CountDownLatch stopped = new CountDownLatch(1);
 
-        // Wait for the main loop to close the stream & connection cleanly on Ctrl+C.
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             System.out.println("\nShutting down replication client...");
             running.set(false);
@@ -61,8 +62,17 @@ public class ReplicationClient {
         OptionalLong savedLsn = offsetStore.load();
         boolean printRaw = hasFlag(args, "--raw");
         boolean skipSnapshot = hasFlag(args, "--no-snapshot");
+        boolean skipHeartbeat = hasFlag(args, "--no-heartbeat");
 
-        try (Connection conn = DriverManager.getConnection(URL, props)) {
+        HeartbeatWriter heartbeat = skipHeartbeat
+                ? null
+                : new HeartbeatWriter(URL, USER, PASSWORD, PUBLICATION_NAME, Duration.ofSeconds(10));
+        if (heartbeat != null) {
+            heartbeat.ensureHeartbeatTable();
+        }
+
+        try (Connection conn = DriverManager.getConnection(URL, props);
+             HeartbeatWriter activeHeartbeat = heartbeat) {
             PGConnection pgConn = conn.unwrap(PGConnection.class);
 
             LogSequenceNumber startPosition = null;
@@ -101,14 +111,16 @@ public class ReplicationClient {
                 streamBuilder.withStartPosition(startPosition);
             }
 
-            // Switches the connection into CopyBoth streaming mode on cdc_slot.
             try (PGReplicationStream stream = streamBuilder.start()) {
+                if (activeHeartbeat != null) {
+                    activeHeartbeat.start();
+                }
 
                 PgOutputDecoder decoder = new PgOutputDecoder();
                 ChangeEventMapper mapper = new ChangeEventMapper(decoder);
                 TransactionProcessor processor = new TransactionProcessor(
                         mapper,
-                        tx -> handleCommittedTransaction(tx, offsetStore, stream)
+                        tx -> handleCommittedTransaction(tx, offsetStore, stream, printRaw)
                 );
 
                 System.out.printf("Connected to slot '%s' (publication '%s'). Waiting for WAL messages...%n",
@@ -149,16 +161,26 @@ public class ReplicationClient {
 
     /**
      * At-least-once delivery sequence:
-     * 1. Deliver committed transaction to the consumer.
-     * 2. Persist endLsn locally to OffsetStore.
-     * 3. Acknowledge endLsn back to PostgreSQL so confirmed_flush_lsn advances.
+     * 1. Deliver non-heartbeat events from the committed transaction to the consumer.
+     * 2. Persist endLsn locally to OffsetStore (even for heartbeat-only transactions).
+     * 3. Acknowledge endLsn back to PostgreSQL so confirmed_flush_lsn & restart_lsn advance.
      */
     private static void handleCommittedTransaction(
             CommittedTransaction tx,
             OffsetStore offsetStore,
-            PGReplicationStream stream
+            PGReplicationStream stream,
+            boolean printRaw
     ) {
-        printTransaction(tx);
+        List<ChangeEvent> businessEvents = tx.events().stream()
+                .filter(e -> !HeartbeatWriter.isHeartbeatEvent(e))
+                .toList();
+
+        if (!businessEvents.isEmpty()) {
+            printTransaction(tx, businessEvents);
+        } else if (printRaw && tx.events().stream().anyMatch(HeartbeatWriter::isHeartbeatEvent)) {
+            System.out.printf("[Heartbeat] tx=%d advanced LSN to %s%n",
+                    tx.transactionId(), Lsn.format(tx.endLsn()));
+        }
 
         try {
             offsetStore.save(tx.endLsn());
@@ -176,16 +198,13 @@ public class ReplicationClient {
         }
     }
 
-    private static void printTransaction(CommittedTransaction tx) {
-        if (tx.events().isEmpty()) {
-            return;
-        }
+    private static void printTransaction(CommittedTransaction tx, List<ChangeEvent> events) {
         System.out.printf("=== Transaction %d committed (%d event%s, endLsn=%s) ===%n",
                 tx.transactionId(),
-                tx.events().size(),
-                tx.events().size() == 1 ? "" : "s",
+                events.size(),
+                events.size() == 1 ? "" : "s",
                 Lsn.format(tx.endLsn()));
-        for (ChangeEvent event : tx.events()) {
+        for (ChangeEvent event : events) {
             System.out.println(event.toJson());
         }
     }

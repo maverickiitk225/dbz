@@ -6,7 +6,7 @@ import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
- * Phase 5: Groups decoded {@code pgoutput} messages by transaction boundaries
+ * Groups decoded {@code pgoutput} messages by transaction boundaries
  * ({@code Begin} .. {@code Commit}).
  *
  * <p>Uses the non-streaming logical replication protocol ({@code proto_version=1}),

@@ -56,7 +56,6 @@ class TransactionProcessorTest {
                 List.of(ColumnValue.text("1"), ColumnValue.text("Alicia"), ColumnValue.text("alicia@example.com"))
         ));
 
-        // Nothing should be delivered before Commit arrives.
         assertTrue(delivered.isEmpty());
         assertTrue(processor.isInTransaction());
         assertEquals(3, processor.bufferedEventCount());
