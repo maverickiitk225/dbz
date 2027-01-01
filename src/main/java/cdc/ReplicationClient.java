@@ -59,9 +59,35 @@ public class ReplicationClient {
 
         OffsetStore offsetStore = new OffsetStore(OFFSET_PATH);
         OptionalLong savedLsn = offsetStore.load();
+        boolean printRaw = hasFlag(args, "--raw");
+        boolean skipSnapshot = hasFlag(args, "--no-snapshot");
 
         try (Connection conn = DriverManager.getConnection(URL, props)) {
             PGConnection pgConn = conn.unwrap(PGConnection.class);
+
+            LogSequenceNumber startPosition = null;
+            if (savedLsn.isPresent()) {
+                startPosition = LogSequenceNumber.valueOf(savedLsn.getAsLong());
+                System.out.printf("Resuming from saved LSN %s (%s)%n", startPosition.asString(), offsetStore.path());
+            } else if (!skipSnapshot) {
+                Snapshotter snapshotter = new Snapshotter(URL, USER, PASSWORD, SLOT_NAME, PUBLICATION_NAME);
+                System.out.printf("No saved offset found. Taking consistent initial snapshot of publication '%s'...%n",
+                        PUBLICATION_NAME);
+
+                Snapshotter.SnapshotResult snapshot = snapshotter.takeSnapshot(
+                        pgConn,
+                        event -> System.out.println(event.toJson())
+                );
+                startPosition = snapshot.consistentPoint();
+
+                // Persist consistentPoint only after the snapshot finishes cleanly (at-least-once).
+                offsetStore.save(startPosition.asLong());
+                System.out.printf("=== Snapshot complete (%d row%s, snapshot=%s, handoff LSN=%s) ===%n",
+                        snapshot.eventCount(),
+                        snapshot.eventCount() == 1 ? "" : "s",
+                        snapshot.snapshotName(),
+                        startPosition.asString());
+            }
 
             var streamBuilder = pgConn.getReplicationAPI()
                     .replicationStream()
@@ -71,10 +97,8 @@ public class ReplicationClient {
                     .withSlotOption("publication_names", PUBLICATION_NAME)
                     .withStatusInterval(10, TimeUnit.SECONDS);
 
-            if (savedLsn.isPresent()) {
-                LogSequenceNumber startPos = LogSequenceNumber.valueOf(savedLsn.getAsLong());
-                streamBuilder.withStartPosition(startPos);
-                System.out.printf("Resuming from saved LSN %s (%s)%n", startPos.asString(), offsetStore.path());
+            if (startPosition != null) {
+                streamBuilder.withStartPosition(startPosition);
             }
 
             // Switches the connection into CopyBoth streaming mode on cdc_slot.
@@ -86,7 +110,6 @@ public class ReplicationClient {
                         mapper,
                         tx -> handleCommittedTransaction(tx, offsetStore, stream)
                 );
-                boolean printRaw = args.length > 0 && "--raw".equals(args[0]);
 
                 System.out.printf("Connected to slot '%s' (publication '%s'). Waiting for WAL messages...%n",
                         SLOT_NAME, PUBLICATION_NAME);
@@ -165,6 +188,15 @@ public class ReplicationClient {
         for (ChangeEvent event : tx.events()) {
             System.out.println(event.toJson());
         }
+    }
+
+    private static boolean hasFlag(String[] args, String flag) {
+        for (String arg : args) {
+            if (flag.equals(arg)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void printRawMessage(LogSequenceNumber lsn, byte[] payload) {

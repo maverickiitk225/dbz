@@ -15,6 +15,7 @@ public record ChangeEvent(
         Map<String, Object> after
 ) {
     public enum Operation {
+        READ,
         INSERT,
         UPDATE,
         DELETE
