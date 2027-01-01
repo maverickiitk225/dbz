@@ -15,11 +15,15 @@ The goal is clarity, correctness, and step-by-step learning rather than building
 
 ## Current Status
 
-All 6 phases are implemented end-to-end: PostgreSQL logical replication setup, streaming `pgJDBC` replication client, binary `pgoutput` decoder, `ChangeEvent` mapping, transaction buffering, local atomic offset persistence, and LSN acknowledgement.
+All 7 phases are implemented end-to-end: PostgreSQL logical replication setup, streaming `pgJDBC` replication client, binary `pgoutput` decoder, `ChangeEvent` mapping, transaction buffering, local atomic offset persistence, LSN acknowledgement, and consistent initial snapshot with seamless WAL handoff.
 
 ## Architecture
 
 ```text
+First run (no local offset):
+  Snapshotter (CREATE_REPLICATION_SLOT -> exported MVCC snapshot -> READ events -> save consistentPoint)
+      |
+      v  (zero-gap, zero-duplicate handoff at consistentPoint)
 PostgreSQL WAL
     |
     v
@@ -102,6 +106,12 @@ This project was built incrementally, one phase at a time:
   3. Acknowledge `endLsn` back to PostgreSQL (`setAppliedLSN`, `setFlushedLSN`, `forceUpdateStatus`) so `confirmed_flush_lsn` advances and old WAL segments can be recycled.
 - Covered by unit tests in `OffsetStoreTest`.
 
+### [x] Phase 7: Initial Snapshot & Seamless WAL Handoff (`Snapshotter`)
+- On first startup (when no `data/cdc_slot.lsn` exists), creates a fresh logical slot so PostgreSQL exports a consistent MVCC snapshot (`snapshotName`) frozen at `consistentPoint`.
+- Keeps the replication connection open and idle while a separate `REPEATABLE READ READ ONLY` SQL connection runs `SET TRANSACTION SNAPSHOT '<snapshotName>'`, discovers all tables in `pg_publication_tables`, and emits existing rows as `ChangeEvent(Operation.READ)`.
+- Saves `consistentPoint` to `OffsetStore` only after the snapshot finishes cleanly (at-least-once) and starts WAL streaming from `consistentPoint` with zero gaps and zero duplicates.
+- Covered by unit + live concurrent-write integration tests in `SnapshotterTest`, and full WAL + LSN ack + restart tests in `EndToEndCdcTest`.
+
 ## Repository Structure
 
 ```text
@@ -115,7 +125,8 @@ This project was built incrementally, one phase at a time:
 │   └── run-demo.sh                     # Helper script to start Postgres, build, and run
 └── src/
     ├── main/java/cdc/
-    │   ├── ReplicationClient.java      # End-to-end pgJDBC replication client (Phases 2–6)
+    │   ├── ReplicationClient.java      # End-to-end pgJDBC replication client (Phases 2–7)
+    │   ├── Snapshotter.java            # Phase 7: exported MVCC snapshot + WAL handoff
     │   ├── PgOutputDecoder.java        # Phase 3: binary ByteBuffer pgoutput v1 decoder
     │   ├── ChangeEventMapper.java      # Phase 4: DML + RelationMetadata -> ChangeEvent
     │   ├── TransactionProcessor.java   # Phase 5: Begin..Commit buffering in WAL order
@@ -130,7 +141,9 @@ This project was built incrementally, one phase at a time:
         ├── PgOutputDecoderTest.java    # Binary pgoutput decoding unit tests
         ├── ChangeEventMapperTest.java  # ChangeEvent mapping & replica identity unit tests
         ├── TransactionProcessorTest.java # Transaction buffering & boundary unit tests
-        └── OffsetStoreTest.java        # Atomic offset persistence unit tests
+        ├── OffsetStoreTest.java        # Atomic offset persistence unit tests
+        ├── SnapshotterTest.java        # Exported snapshot + concurrent-write handoff tests
+        └── EndToEndCdcTest.java        # Live WAL streaming, LSN ack, and restart replay test
 ```
 
 ## Local Setup & Quick Commands
@@ -148,22 +161,25 @@ docker exec -it pg-cdc psql -U cdc -d cdc -c "SELECT * FROM pg_publication;"
 docker exec -it pg-cdc psql -U cdc -d cdc -c "SELECT slot_name, plugin, active, confirmed_flush_lsn FROM pg_replication_slots;"
 ```
 
-Run unit tests (decoder, change event mapper, transaction processor, and offset store):
+Run unit & live integration tests:
 
 ```bash
 mvn test
 ```
 
-Start the replication client (streams committed transactions as JSON, saves `data/cdc_slot.lsn`, and acknowledges LSNs):
+Start the replication client (runs initial snapshot on first start, streams committed transactions as JSON, saves `data/cdc_slot.lsn`, and acknowledges LSNs):
 
 ```bash
-mvn compile exec:java -Dexec.mainClass="cdc.ReplicationClient"
+./scripts/run-demo.sh
+# or directly via Maven:
+mvn compile exec:java
 ```
 
-To also inspect raw wire bytes (hex/ASCII) and decoded `PgOutputMessage` records:
+Optional CLI flags (`--raw` dumps raw hex/ASCII + decoded `PgOutputMessage`; `--no-snapshot` skips the first-run snapshot):
 
 ```bash
-mvn compile exec:java -Dexec.mainClass="cdc.ReplicationClient" -Dexec.args="--raw"
+mvn compile exec:java -Dexec.args="--raw"
+mvn compile exec:java -Dexec.args="--no-snapshot"
 ```
 
 Apply sample DML changes in another terminal while the client is running:
