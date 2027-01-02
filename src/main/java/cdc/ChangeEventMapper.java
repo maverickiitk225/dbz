@@ -1,5 +1,6 @@
 package cdc;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -8,8 +9,8 @@ import java.util.function.IntFunction;
 
 /**
  * Converts decoded {@code pgoutput} DML messages ({@code Insert},
- * {@code Update}, {@code Delete}) plus cached {@link RelationMetadata} into
- * structured {@link ChangeEvent} records.
+ * {@code Update}, {@code Delete}, {@code Truncate}) plus cached
+ * {@link RelationMetadata} into structured {@link ChangeEvent} records.
  *
  * <p>Preserves the distinction between:
  * <ul>
@@ -34,6 +35,11 @@ public class ChangeEventMapper {
         this.relationLookup = relationLookup;
     }
 
+    /**
+     * Maps single-row DML messages ({@code Insert}, {@code Update}, {@code Delete}).
+     * Use {@link #mapAll(PgOutputMessage, int)} when handling messages that can emit
+     * multiple events, such as multi-table {@code Truncate}.
+     */
     public Optional<ChangeEvent> map(PgOutputMessage message, int transactionId) {
         return switch (message) {
             case PgOutputMessage.Insert insert -> Optional.of(mapInsert(insert, transactionId));
@@ -41,6 +47,18 @@ public class ChangeEventMapper {
             case PgOutputMessage.Delete delete -> Optional.of(mapDelete(delete, transactionId));
             default -> Optional.empty();
         };
+    }
+
+    /**
+     * Maps any event-producing {@code pgoutput} message to zero, one, or many
+     * {@link ChangeEvent}s. A single {@code TRUNCATE a, b} message emits one
+     * {@link ChangeEvent.Operation#TRUNCATE} event per truncated relation in order.
+     */
+    public List<ChangeEvent> mapAll(PgOutputMessage message, int transactionId) {
+        if (message instanceof PgOutputMessage.Truncate truncate) {
+            return mapTruncate(truncate, transactionId);
+        }
+        return map(message, transactionId).map(List::of).orElseGet(List::of);
     }
 
     private ChangeEvent mapInsert(PgOutputMessage.Insert insert, int transactionId) {
@@ -83,6 +101,22 @@ public class ChangeEventMapper {
                 before,
                 null
         );
+    }
+
+    private List<ChangeEvent> mapTruncate(PgOutputMessage.Truncate truncate, int transactionId) {
+        List<ChangeEvent> events = new ArrayList<>(truncate.relationIds().size());
+        for (int relationId : truncate.relationIds()) {
+            RelationMetadata meta = requireRelation(relationId);
+            events.add(new ChangeEvent(
+                    ChangeEvent.Operation.TRUNCATE,
+                    meta.schema(),
+                    meta.table(),
+                    transactionId,
+                    null,
+                    null
+            ));
+        }
+        return List.copyOf(events);
     }
 
     private RelationMetadata requireRelation(int relationId) {

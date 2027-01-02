@@ -121,13 +121,46 @@ class ChangeEventMapperTest {
     }
 
     @Test
+    void mapsMultiTableTruncateToOneEventPerRelation() {
+        RelationMetadata orders = new RelationMetadata(
+                16390,
+                "public",
+                "orders",
+                'd',
+                List.of(new RelationMetadata.ColumnMetadata("id", 23, -1, true))
+        );
+        ChangeEventMapper mapper = new ChangeEventMapper(id -> switch (id) {
+            case REL_ID -> usersRelation('f');
+            case 16390 -> orders;
+            default -> null;
+        });
+
+        PgOutputMessage.Truncate truncate = new PgOutputMessage.Truncate(true, true, List.of(REL_ID, 16390));
+        List<ChangeEvent> events = mapper.mapAll(truncate, 1029);
+
+        assertEquals(2, events.size());
+        assertEquals(ChangeEvent.Operation.TRUNCATE, events.get(0).operation());
+        assertEquals("public", events.get(0).schema());
+        assertEquals("users", events.get(0).table());
+        assertEquals(1029, events.get(0).transactionId());
+        assertNull(events.get(0).before());
+        assertNull(events.get(0).after());
+
+        assertEquals(ChangeEvent.Operation.TRUNCATE, events.get(1).operation());
+        assertEquals("orders", events.get(1).table());
+        assertNull(events.get(1).before());
+        assertNull(events.get(1).after());
+    }
+
+    @Test
     void ignoresNonDmlMessages() {
         ChangeEventMapper mapper = new ChangeEventMapper(id -> usersRelation('f'));
 
         assertEquals(Optional.empty(), mapper.map(new PgOutputMessage.Begin(100L, 200L, 10), 10));
         assertEquals(Optional.empty(), mapper.map(new PgOutputMessage.Commit(100L, 120L, 200L), 10));
         assertEquals(Optional.empty(), mapper.map(new PgOutputMessage.Relation(usersRelation('f')), 10));
-        assertEquals(Optional.empty(), mapper.map(new PgOutputMessage.Skipped('T', "Truncate"), 10));
+        assertEquals(Optional.empty(), mapper.map(new PgOutputMessage.Skipped('O', "Origin"), 10));
+        assertEquals(List.of(), mapper.mapAll(new PgOutputMessage.Skipped('O', "Origin"), 10));
     }
 
     @Test

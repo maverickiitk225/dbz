@@ -42,6 +42,7 @@ public class TransactionProcessor {
             case PgOutputMessage.Insert insert -> handleDml(insert);
             case PgOutputMessage.Update update -> handleDml(update);
             case PgOutputMessage.Delete delete -> handleDml(delete);
+            case PgOutputMessage.Truncate truncate -> handleDml(truncate);
             default -> {
                 // Relation metadata is already cached by PgOutputDecoder; Skipped messages are ignored.
             }
@@ -72,7 +73,7 @@ public class TransactionProcessor {
         if (!inTransaction) {
             throw new IllegalStateException("Received DML message outside of an active transaction: " + dml);
         }
-        mapper.map(dml, activeTransactionId).ifPresent(bufferedEvents::add);
+        bufferedEvents.addAll(mapper.mapAll(dml, activeTransactionId));
     }
 
     private void handleCommit(PgOutputMessage.Commit commit) {

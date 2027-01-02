@@ -41,6 +41,13 @@ public sealed interface PgOutputMessage {
     ) implements PgOutputMessage {
     }
 
+    record Truncate(
+            boolean cascade,
+            boolean restartIdentity,
+            List<Integer> relationIds
+    ) implements PgOutputMessage {
+    }
+
     record Skipped(char type, String reason) implements PgOutputMessage {
     }
 }

@@ -15,7 +15,8 @@ public record ChangeEvent(
         READ,
         INSERT,
         UPDATE,
-        DELETE
+        DELETE,
+        TRUNCATE
     }
 
     public String toJson() {

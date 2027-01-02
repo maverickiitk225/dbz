@@ -187,15 +187,91 @@ class PgOutputDecoderTest {
     }
 
     @Test
+    void decodesTruncateMessageWithMultipleRelationsAndFlags() throws IOException {
+        PgOutputDecoder decoder = new PgOutputDecoder();
+        ByteBuffer buf = buildBytes(out -> {
+            out.writeByte('T');
+            out.writeInt(2);       // nrelids
+            out.writeByte(0x03);   // bit0=CASCADE, bit1=RESTART IDENTITY
+            out.writeInt(16385);
+            out.writeInt(16390);
+        });
+
+        PgOutputMessage.Truncate truncate = assertInstanceOf(PgOutputMessage.Truncate.class, decoder.decode(buf));
+        assertTrue(truncate.cascade());
+        assertTrue(truncate.restartIdentity());
+        assertEquals(List.of(16385, 16390), truncate.relationIds());
+    }
+
+    @Test
+    void decodesTruncateMessageWithoutOptions() throws IOException {
+        PgOutputDecoder decoder = new PgOutputDecoder();
+        ByteBuffer buf = buildBytes(out -> {
+            out.writeByte('T');
+            out.writeInt(1);
+            out.writeByte(0x00);
+            out.writeInt(16385);
+        });
+
+        PgOutputMessage.Truncate truncate = assertInstanceOf(PgOutputMessage.Truncate.class, decoder.decode(buf));
+        assertFalse(truncate.cascade());
+        assertFalse(truncate.restartIdentity());
+        assertEquals(List.of(16385), truncate.relationIds());
+    }
+
+    @Test
+    void overwritesCachedRelationOnSchemaChange() throws IOException {
+        PgOutputDecoder decoder = new PgOutputDecoder();
+
+        ByteBuffer v1 = buildBytes(out -> {
+            out.writeByte('R');
+            out.writeInt(16385);
+            writeCString(out, "public");
+            writeCString(out, "users");
+            out.writeByte('f');
+            out.writeShort(1);
+            out.writeByte(1);
+            writeCString(out, "id");
+            out.writeInt(23);
+            out.writeInt(-1);
+        });
+
+        ByteBuffer v2 = buildBytes(out -> {
+            out.writeByte('R');
+            out.writeInt(16385);
+            writeCString(out, "public");
+            writeCString(out, "users");
+            out.writeByte('f');
+            out.writeShort(2);
+            out.writeByte(1);
+            writeCString(out, "id");
+            out.writeInt(23);
+            out.writeInt(-1);
+            out.writeByte(0);
+            writeCString(out, "role");
+            out.writeInt(25);
+            out.writeInt(-1);
+        });
+
+        decoder.decode(v1);
+        assertEquals(1, decoder.getRelation(16385).columns().size());
+
+        decoder.decode(v2);
+        RelationMetadata updated = decoder.getRelation(16385);
+        assertEquals(2, updated.columns().size());
+        assertEquals("role", updated.columns().get(1).name());
+    }
+
+    @Test
     void skipsUnknownMessageType() throws IOException {
         PgOutputDecoder decoder = new PgOutputDecoder();
         ByteBuffer buf = buildBytes(out -> {
-            out.writeByte('T'); // Truncate
-            out.writeInt(1);
+            out.writeByte('O'); // Origin
+            out.writeLong(0L);
         });
 
         PgOutputMessage.Skipped skipped = assertInstanceOf(PgOutputMessage.Skipped.class, decoder.decode(buf));
-        assertEquals('T', skipped.type());
+        assertEquals('O', skipped.type());
     }
 
     @Test

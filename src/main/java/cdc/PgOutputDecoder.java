@@ -13,8 +13,10 @@ import java.util.Map;
  * Binary decoder for PostgreSQL's {@code pgoutput} protocol (version 1, non-streaming).
  *
  * <p>Decodes {@code B} (Begin), {@code C} (Commit), {@code R} (Relation),
- * {@code I} (Insert), {@code U} (Update), and {@code D} (Delete) messages, and caches
- * {@link RelationMetadata} by relation OID for downstream change-event construction.
+ * {@code I} (Insert), {@code U} (Update), {@code D} (Delete), and {@code T} (Truncate)
+ * messages, and caches {@link RelationMetadata} by relation OID for downstream
+ * change-event construction. Subsequent {@code R} messages for an existing OID
+ * overwrite the cache automatically on schema changes ({@code ALTER TABLE}).
  */
 public class PgOutputDecoder {
 
@@ -35,6 +37,7 @@ public class PgOutputDecoder {
             case 'I' -> decodeInsert(buf);
             case 'U' -> decodeUpdate(buf);
             case 'D' -> decodeDelete(buf);
+            case 'T' -> decodeTruncate(buf);
             default -> new PgOutputMessage.Skipped(type, "Unsupported pgoutput message type");
         };
     }
@@ -134,6 +137,23 @@ public class PgOutputDecoder {
         }
         List<ColumnValue> oldTuple = readTupleData(buf);
         return new PgOutputMessage.Delete(relationId, oldTupleKind, oldTuple);
+    }
+
+    // Layout: Byte1('T') | Int32(nrelids) | Int8(options: bit0=CASCADE, bit1=RESTART IDENTITY) | Int32(relId)*
+    private PgOutputMessage.Truncate decodeTruncate(ByteBuffer buf) {
+        int relationCount = buf.getInt();
+        if (relationCount < 0) {
+            throw new IllegalArgumentException("Invalid relation count in Truncate message: " + relationCount);
+        }
+        byte options = buf.get();
+        boolean cascade = (options & 1) != 0;
+        boolean restartIdentity = (options & 2) != 0;
+
+        List<Integer> relationIds = new ArrayList<>(relationCount);
+        for (int i = 0; i < relationCount; i++) {
+            relationIds.add(buf.getInt());
+        }
+        return new PgOutputMessage.Truncate(cascade, restartIdentity, List.copyOf(relationIds));
     }
 
     // Layout: Int16(colCount) | [ Byte1('n') | Byte1('u') | (Byte1('t') | Int32(len) | Byte[len]) ]*
